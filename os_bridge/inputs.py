@@ -1,18 +1,13 @@
 """os-ctl input: pointer, keyboard, clipboard and input method."""
 
-import json
-import re
-import subprocess
-import time
-
-from . import context, hypr, state
 from .core import BridgeError, clip, run
 
-TERMINALS = re.compile(r"kitty|ghostty|konsole|alacritty|foot|wezterm|terminal|xterm", re.I)
 MAX_SAVED_CLIPBOARD = 16 * 1024 * 1024
 
 
 def _os_input(*args, stdin=None, timeout=60):
+    from . import hypr
+
     env = {}
     for option, variable in (("kb_layout", "XKB_DEFAULT_LAYOUT"), ("kb_variant", "XKB_DEFAULT_VARIANT"), ("kb_options", "XKB_DEFAULT_OPTIONS")):
         value = hypr.query("getoption", f"input:{option}").get("str", "")
@@ -21,6 +16,8 @@ def _os_input(*args, stdin=None, timeout=60):
 
 
 def _pointer(command, *args, button=None, double=False, mods=None, steps=None):
+    from . import hypr
+
     options = []
     if button:
         options += ["--button", button]
@@ -90,10 +87,14 @@ def type_text(text, method="auto"):
 
 
 def _paste(text):
+    import re
+    import time
+    from . import hypr
+
     saved = _save_clipboard()
     clipboard_set(text)
     window = hypr.query("activewindow")
-    combo = "Ctrl+Shift+v" if TERMINALS.search(window.get("class", "")) else "Ctrl+v"
+    combo = "Ctrl+Shift+v" if re.search(r"kitty|ghostty|konsole|alacritty|foot|wezterm|terminal|xterm", window.get("class", ""), re.I) else "Ctrl+v"
     _os_input("key", combo)
     restored = False
     if saved:
@@ -105,6 +106,9 @@ def _paste(text):
 
 def _save_clipboard():
     """(mime type, bytes) of the richest thing on the clipboard, or None"""
+    import subprocess
+    from . import context
+
     try:
         offered = context.types()
         if not offered:
@@ -117,6 +121,8 @@ def _save_clipboard():
 
 
 def _copy(data, kind=None):
+    import subprocess
+
     # wl-copy stays in the background to serve the data. With captured output we would wait for
     # that copy to exit, which is when something else gets copied.
     argv = ["wl-copy", *(["--type", kind] if kind else [])]
@@ -136,6 +142,8 @@ def clipboard_set(text):
 
 
 def _ime_mode():
+    from . import state
+
     try:
         return (state.ime() or {}).get("mode")
     except (BridgeError, ValueError):
@@ -143,6 +151,8 @@ def _ime_mode():
 
 
 def ime(mode):
+    import json
+
     if mode == "toggle":
         run(["hanul-ctl", "toggle"], timeout=2)
     elif mode in ("hangul", "en"):

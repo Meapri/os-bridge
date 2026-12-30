@@ -1,15 +1,14 @@
 """os-ctl screen: screenshots through grim."""
 
 import os
-import re
-import struct
-import time
 
 from . import hypr
 from .core import BridgeError, run
 
 
 def png_size(path):
+    import struct
+
     with open(path, "rb") as f:
         head = f.read(24)
     if head[:8] != b"\x89PNG\r\n\x1a\n":
@@ -19,6 +18,8 @@ def png_size(path):
 
 def capture(output=None, window=None, region=None, scale=None):
     """origin + image pixel / scale = global logical position, the space every pointer command uses"""
+    import time
+
     if window and region:
         raise BridgeError("choose either a window or a region")
     path = os.path.abspath(os.path.expanduser(output or f"/tmp/os-bridge-cap-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() // 1000 % 1000000:06d}.png"))
@@ -43,6 +44,8 @@ def capture(output=None, window=None, region=None, scale=None):
 
 
 def _region(region):
+    import re
+
     parts = re.split(r"[,\s]+", region.strip()) if isinstance(region, str) else region
     try:
         x, y, w, h = (round(float(p)) for p in parts)
@@ -54,6 +57,12 @@ def _region(region):
 
 
 def _resize(path, width, height):
+    import sys
+
+    if "site" not in sys.modules:
+        import site
+
+        site.main()
     import gi  # only here: importing it takes longer than most commands
 
     gi.require_version("GdkPixbuf", "2.0")
@@ -63,6 +72,8 @@ def _resize(path, width, height):
 
 
 def _capture_window(argv, address, path, scale):
+    import time
+
     client = hypr.get_client(address)
     box = [*client["at"], *client["size"]]
     hidden = client["workspace"]["address"] not in hypr.visible_workspaces()

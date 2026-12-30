@@ -1,9 +1,6 @@
 """Shared plumbing: errors, subprocesses, session discovery and small parsers."""
 
-import json
 import os
-import subprocess
-from concurrent.futures import ThreadPoolExecutor
 
 HOME = os.path.expanduser("~")
 STATE_DIR = os.path.join(HOME, ".local/state")
@@ -23,6 +20,8 @@ class BridgeError(Exception):
 
 def run(argv, timeout=5, stdin=None, env=None, check=True):
     """Runs a program and returns its stdout. Raises BridgeError when it is missing, hangs or fails."""
+    import subprocess
+
     try:
         done = subprocess.run(
             argv,
@@ -60,6 +59,8 @@ def ensure_session_env():
     signature = env.get("HYPRLAND_INSTANCE_SIGNATURE")
     if signature and env.get("WAYLAND_DISPLAY") and os.path.exists(f"{runtime}/hypr/{signature}/.socket.sock"):
         return
+    import json
+
     try:
         instances = json.loads(run(["hyprctl", "-j", "instances"], timeout=2))
     except (BridgeError, ValueError):
@@ -74,16 +75,28 @@ def ensure_session_env():
 
 def parallel(**jobs):
     """Runs the callables side by side. A failing one yields {"error": ...} instead of its value."""
+    import threading
 
-    def guarded(job):
+    results = {}
+    errors = {}
+
+    def guarded(name, job):
         try:
-            return job()
+            results[name] = job()
         except BridgeError as e:
-            return {"error": e.payload["error"]}
+            results[name] = {"error": e.payload["error"]}
+        except BaseException as e:
+            errors[name] = e
 
-    with ThreadPoolExecutor(len(jobs)) as pool:
-        futures = {name: pool.submit(guarded, job) for name, job in jobs.items()}
-        return {name: f.result() for name, f in futures.items()}
+    threads = [threading.Thread(target=guarded, args=(name, job)) for name, job in jobs.items()]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    for name in jobs:
+        if name in errors:
+            raise errors[name]
+    return {name: results[name] for name in jobs}
 
 
 def read_text(path, default=""):

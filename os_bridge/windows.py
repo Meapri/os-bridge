@@ -1,9 +1,6 @@
 """os-ctl window: move windows between the tiers of the desktop."""
 
-import re
-import time
-
-from . import apps, hypr, shell
+from . import hypr
 from .core import BridgeError
 
 WIDTHS = ("0.5", "0.75", "1.0")
@@ -72,8 +69,9 @@ def width(value, address="active"):
         + f'run(hl.dsp.layout("colresize {"+conf" if value == "cycle" else value}")); '
     )
     result = _apply(address, steps)
-    client = hypr.get_client(address)
-    if sum(c["workspace"]["address"] == client["workspace"]["address"] and not c["floating"] for c in hypr.clients()) == 1:
+    all_clients = hypr.clients()
+    client = next((c for c in all_clients if c["address"] == address), None)
+    if client and sum(c["workspace"]["address"] == client["workspace"]["address"] and not c["floating"] for c in all_clients) == 1:
         result["note"] = "a lone column always spans the screen; the width shows once a second window is docked"
     return result
 
@@ -87,6 +85,8 @@ def pop_bubble():
     if not parked:
         raise BridgeError("no window is parked as a bubble")
     try:
+        from . import shell
+
         shell.call("popLastBubble")  # the shell knows which one was parked last
     except BridgeError:
         latest = min(parked, key=lambda c: c["focusHistoryID"])["address"]
@@ -105,6 +105,8 @@ def pop_bubble():
 
 
 def workspace_selector(workspace):
+    import re
+
     text = str(workspace).strip()
     if re.fullmatch(r"[1-9]\d{0,8}|(name|special):[\w.-]+|special", text):
         return text
@@ -118,6 +120,8 @@ def move_space(address, workspace):
 
 def pair(first, second):
     """Launches two apps side by side as half-width columns"""
+    from . import apps
+
     opened = []
     for app in (first, second):
         launched = apps.launch(app, rules={"tile": True}, wait=8)
@@ -131,6 +135,8 @@ def pair(first, second):
 
 
 def wait_until(condition, seconds, step=0.05):
+    import time
+
     deadline = time.monotonic() + seconds
     while not condition():
         if time.monotonic() >= deadline:

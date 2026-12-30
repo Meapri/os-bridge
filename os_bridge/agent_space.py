@@ -1,13 +1,9 @@
 """os-ctl agent-space: workspaces 90-99, where agents work without disturbing the user."""
 
-import fcntl
-import json
 import os
-import time
 
-from . import apps, hypr
+from . import hypr
 from .core import BridgeError
-from .windows import wait_until
 
 HOLD_SECONDS = 300  # how long an allocated space stays reserved while it is still empty
 
@@ -25,6 +21,10 @@ def _check(workspace):
 def _reservations(change):
     """Runs change(reservations) under a lock and saves the result. An empty workspace does not
     exist in Hyprland, so without this two agents allocating at once would get the same one."""
+    import fcntl
+    import json
+    import time
+
     folder = os.path.join(os.environ["XDG_RUNTIME_DIR"], "os-bridge")
     os.makedirs(folder, mode=0o700, exist_ok=True)
     with open(os.path.join(folder, "agent-spaces.json"), "a+", encoding="utf-8") as f:
@@ -42,6 +42,8 @@ def _reservations(change):
 
 
 def alloc():
+    import time
+
     busy = {c["workspace"]["address"] for c in hypr.clients()} | hypr.visible_workspaces()
 
     def pick(held):
@@ -64,6 +66,8 @@ def list_spaces():
 
 
 def launch(workspace, command, wait=6.0):
+    from . import apps
+
     ws = _check(workspace)
     # Hyprland stops drawing windows nobody sees; without the rule an agent would look at old content
     return apps.launch(command, workspace=ws, rules={"render_unfocused": True}, wait=wait)
@@ -79,6 +83,8 @@ def bring(address):
 
 
 def cleanup(workspace):
+    from .windows import wait_until
+
     ws = _check(workspace)
     targets = [c["address"] for c in hypr.clients() if c["workspace"].get("id") == ws]
     for address in targets:

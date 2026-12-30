@@ -1,12 +1,16 @@
 """os-bridge-mcp: the same actions as an MCP server (JSON-RPC 2.0, one message per line on stdio)."""
 
-import base64
 import json
 import os
 import sys
 
-from . import VERSION, a11y, agent_space, apps, audit, context, inputs, screen, snapshots, state, system, ui, windows
+from . import VERSION, audit
+from .consts import SURFACE_NAMES
 from .core import BridgeError, ensure_session_env
+
+
+def _mod(name):
+    return __import__(f"{__package__}.{name}", fromlist=[name])
 
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 MAX_IMAGE = 5 * 1024 * 1024
@@ -64,13 +68,13 @@ def pick(args, *names):
 
 @tool("os_state_snapshot", "The desktop at a glance: monitors, focused workspace, all windows grouped by tier (big_canvas = tiled, middle_floating, little_bubble = parked, agent_spaces = workspaces 90-99), bar, theme, input method, volume, brightness, wifi, battery, power profile.", read_only=True)
 def _(args):
-    return state.snapshot()
+    return _mod("state").snapshot()
 
 
 @tool("os_context_read", "What the user is working on: active window, selected text, clipboard text and focused workspace.",
       {"max_chars": doc(INT, "Cut each text after this many characters (default 20000)", minimum=1)}, read_only=True)
 def _(args):
-    return context.read(**args)
+    return _mod("context").read(**args)
 
 
 @tool("os_screen_capture", "Screenshot of the whole desktop, a region or one window (also when it is covered or on a hidden workspace). Returns the image and its file path. With the default scale of 1, image pixel + origin = pointer position.",
@@ -80,25 +84,25 @@ def _(args):
        "include_image": doc(BOOL, "Return the image itself, not only its path (default true)")}, read_only=True)
 def _(args):
     include = args.pop("include_image", True)
-    return {**screen.capture(**{"scale": 1, **args}), "_image": include}
+    return {**_mod("screen").capture(**{"scale": 1, **args}), "_image": include}
 
 
 @tool("os_a11y_tree", "Interface elements of running apps from the accessibility tree: role, name, text, states, box [x, y, w, h] and actions, in reading order with their depth. Cheaper and more exact than a screenshot. Name an app to keep it short.",
       {"app": APP, "max_depth": doc(INT, "Default 6", minimum=0), "limit": doc(INT, "Most elements to return (default 120)", minimum=1, maximum=2000)}, read_only=True)
 def _(args):
-    return a11y.tree(**args)
+    return _mod("a11y").tree(**args)
 
 
 @tool("os_a11y_find", "Finds interface elements by name, text or role, best match first.",
       {"query": STR, "app": APP, "limit": doc(INT, "Default 20", minimum=1, maximum=500)}, ["query"], read_only=True)
 def _(args):
-    return a11y.find(**args)
+    return _mod("a11y").find(**args)
 
 
 @tool("os_a11y_act", "Clicks, focuses or fills in the best matching interface element, without moving the pointer. Also works in agent spaces that are not on screen.",
       {"app": APP, "query": doc(STR, "Name, text or role of the element"), "action": enum("click", "focus", "set-text", description="Default click"), "text": doc(STR, "New content for set-text")}, ["app", "query"])
 def _(args):
-    return a11y.act(**args)
+    return _mod("a11y").act(**args)
 
 
 @tool("os_window_action",
@@ -109,6 +113,7 @@ def _(args):
        "apps": doc({"type": "array", "items": STR, "minItems": 2, "maxItems": 2}, "Two desktop ids or commands, for pair")},
       ["action"], destructive=True)
 def _(args):
+    windows = _mod("windows")
     action = args["action"]
     if action == "list":
         return windows.list_windows()
@@ -129,6 +134,7 @@ def _(args):
       {"action": enum("alloc", "list", "launch", "bring", "cleanup"), "workspace": doc(INT, "90 to 99", minimum=90, maximum=99),
        "command": doc(STR, "Command line or desktop id"), "address": ADDRESS}, ["action"], destructive=True)
 def _(args):
+    agent_space = _mod("agent_space")
     action = args["action"]
     if action == "alloc":
         return agent_space.alloc()
@@ -145,6 +151,7 @@ def _(args):
       {"action": enum("launch", "search", description="Default launch"), "app": doc(STR, "Desktop id, app name or command line"), "query": doc(STR, "For search"),
        "floating": doc(BOOL, "Open as a centered floating window"), "workspace": doc(STR, "Open silently on this workspace")})
 def _(args):
+    apps = _mod("apps")
     if args.get("action") == "search":
         return apps.search(*need(args, "search", "query"))
     return apps.launch(*need(args, "launch", "app"), **pick(args, "floating", "workspace"))
@@ -156,6 +163,7 @@ def _(args):
        "button": enum("left", "right", "middle", description="Default left"), "double": doc(BOOL, "Double click"), "modifiers": doc(STR, 'Held meanwhile, e.g. "Ctrl+Shift"')},
       ["action"], destructive=True)
 def _(args):
+    inputs = _mod("inputs")
     action, mods = args["action"], args.get("modifiers")
     if action == "move":
         return inputs.move(*need(args, action, "x", "y"))
@@ -173,6 +181,7 @@ def _(args):
        "repeat": doc(INT, "Press the keys this many times", minimum=1, maximum=1000), "mode": enum("hangul", "en", "toggle", description="For ime")},
       ["action"], destructive=True)
 def _(args):
+    inputs = _mod("inputs")
     action = args["action"]
     if action == "type":
         return inputs.type_text(*need(args, action, "text"))
@@ -187,6 +196,7 @@ def _(args):
       {"setting": enum("theme", "volume", "volume-delta", "mute", "brightness", "brightness-delta", "bar-edge", "bar-autohide", "power-profile"),
        "value": doc({"type": ["string", "number"]}, "New value, see the tool description")}, ["setting", "value"])
 def _(args):
+    system = _mod("system")
     setting, value = args["setting"], args["value"]
     return {
         "theme": lambda: system.theme(value),
@@ -202,8 +212,9 @@ def _(args):
 
 
 @tool("os_ui_control", "Talks to the user through the desktop shell: notify (needs title), open one of its surfaces (needs target), or peek-bar to reveal the hidden bar for a moment (fails if this version of os-shell cannot).",
-      {"action": enum("notify", "open", "peek-bar"), "title": STR, "body": STR, "target": enum(*ui.SURFACES)}, ["action"])
+      {"action": enum("notify", "open", "peek-bar"), "title": STR, "body": STR, "target": enum(*SURFACE_NAMES)}, ["action"])
 def _(args):
+    ui = _mod("ui")
     action = args["action"]
     if action == "notify":
         return ui.notify(*need(args, action, "title"), args.get("body", ""))
@@ -215,6 +226,7 @@ def _(args):
 @tool("os_config_snapshot", "Backups of the desktop configuration (Hyprland, os-agent). create before you change it; list; rollback restores one (needs id) and backs up the current state first.",
       {"action": enum("create", "list", "rollback"), "label": doc(STR, "Short name for create"), "id": doc(STR, "For rollback")}, ["action"], destructive=True)
 def _(args):
+    snapshots = _mod("snapshots")
     if args["action"] == "create":
         return snapshots.create(args.get("label"))
     if args["action"] == "list":
@@ -280,6 +292,8 @@ def call_tool(params):
     content = []
     if result.pop("_image", False):
         if os.path.getsize(result["path"]) <= MAX_IMAGE:
+            import base64
+
             with open(result["path"], "rb") as f:
                 content.append({"type": "image", "mimeType": "image/png", "data": base64.b64encode(f.read()).decode()})
         else:

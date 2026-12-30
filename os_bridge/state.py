@@ -1,17 +1,15 @@
 """os-ctl state: one snapshot of everything an agent needs to know about the desktop."""
 
-import glob
 import json
-import os
-import re
 
-from . import hypr, shell
 from .core import STATE_DIR, BridgeError, parallel, read_text, run
 
 C_LOCALE = {"LC_ALL": "C"}  # nmcli translates even its machine-readable output
 
 
 def snapshot():
+    from . import hypr
+
     got = parallel(
         monitors=hypr.logical_monitors,
         workspace=lambda: hypr.query("activeworkspace"),
@@ -50,6 +48,8 @@ def ime():
 
 
 def bar():
+    from . import shell
+
     prefs = shell.bar()
     return {"barEdge": prefs["edge"], "barAutoHide": prefs["autoHide"]}
 
@@ -65,6 +65,8 @@ def theme():
 
 
 def volume():
+    import re
+
     out = run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"], timeout=2)
     level = re.search(r"[\d.]+", out)
     if not level:
@@ -78,6 +80,8 @@ def brightness():
 
 
 def wifi():
+    import re
+
     enabled = run(["nmcli", "radio", "wifi"], timeout=3, env=C_LOCALE).strip() == "enabled"
     result = {"enabled": enabled, "ssid": None, "signal": None}
     if enabled:
@@ -90,6 +94,8 @@ def wifi():
 
 
 def battery():
+    import glob
+
     for path in sorted(glob.glob("/sys/class/power_supply/BAT*")):
         level = read_text(f"{path}/capacity")
         if level.isdigit():

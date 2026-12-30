@@ -1,9 +1,9 @@
 """os-ctl system: theme, sound, screen brightness, bar and power."""
 
-from . import shell, state
+from . import state
+from .consts import PROFILES
 from .core import BridgeError, run
 
-PROFILES = ("power-saver", "balanced", "performance")
 SINK = "@DEFAULT_AUDIO_SINK@"
 
 
@@ -58,6 +58,8 @@ def brightness(action, value):
 
 
 def bar(setting, value):
+    from . import shell
+
     if setting == "edge":
         if value not in shell.EDGES:
             raise BridgeError(f"the bar edge is one of {', '.join(shell.EDGES)}")

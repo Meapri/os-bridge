@@ -30,5 +30,5 @@ with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr(zipfile.ZipInfo(name + "c", EPOCH), header + marshal.dumps(code))
 
 with open(output, "wb") as f:
-    f.write(b"#!/usr/bin/python3\n" + buffer.getvalue())
+    f.write(b"#!/usr/bin/python3 -S\n" + buffer.getvalue())
 os.chmod(output, 0o755)

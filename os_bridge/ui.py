@@ -1,6 +1,6 @@
 """os-ctl ui: notifications and the shell's own surfaces."""
 
-from . import hypr, shell, windows
+from . import shell
 from .core import BridgeError, run
 
 # target: (its name in the shell's status, the command that opens it)
@@ -27,6 +27,8 @@ def open_surface(target):
         raise BridgeError(f"cannot open {target}", hint=f"choose one of {', '.join(SURFACES)}")
     name, command, *args = SURFACES[target]
     if target == "settings":
+        from . import hypr, windows
+
         window = next((c["address"] for c in hypr.clients() if c["class"] == SETTINGS_CLASS), None)
         if window:
             windows.focus(window)

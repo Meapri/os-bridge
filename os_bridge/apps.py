@@ -1,14 +1,7 @@
 """os-ctl app: find installed apps and launch them through Hyprland."""
 
-import glob
 import os
-import re
-import shlex
-import shutil
-import time
-import uuid
 
-from . import hypr
 from .core import HOME, BridgeError
 
 MINI_RULES = {"float": True, "center": True, "size": ["monitor_w*0.64", "monitor_h*0.70"]}
@@ -43,6 +36,8 @@ def _parse(path):
 
 def entries():
     """Launchable desktop entries by id. An earlier data directory overrides a later one."""
+    import glob
+
     found = {}
     for base in _data_dirs():
         root = f"{base}/applications"
@@ -81,6 +76,9 @@ def search(query, limit=10):
 
 
 def _entry_argv(entry):
+    import re
+    import shlex
+
     argv = []
     for part in shlex.split(entry["Exec"].replace("\\\\", "\\")):
         if re.fullmatch(r"%[a-zA-Z]", part):
@@ -93,6 +91,10 @@ def _entry_argv(entry):
 
 def resolve(app):
     """app: desktop id, app name, command line (str) or argv (list) -> (argv, workdir, window classes)"""
+    import re
+    import shlex
+    import shutil
+
     if isinstance(app, (list, tuple)):
         app = app[0] if len(app) == 1 else shlex.join(app)
     app = app.strip()
@@ -123,6 +125,8 @@ def resolve(app):
 
 
 def _lua_table(rules):
+    from . import hypr
+
     def value(v):
         if isinstance(v, bool):
             return str(v).lower()
@@ -145,6 +149,8 @@ def _launch_tag(pid):
 def _new_windows(before, token, classes):
     """Windows this launch opened. An app that was already running opens the window from its old
     process, which carries the tag of an earlier launch, or none and then only the class tells."""
+    from . import hypr
+
     fresh = [c for c in hypr.clients() if c["address"] not in before]
     tags = {c["address"]: _launch_tag(c["pid"]) for c in fresh}
     tagged = [c for c in fresh if tags[c["address"]] == token] or [c for c in fresh if tags[c["address"]]]
@@ -158,6 +164,12 @@ def _new_windows(before, token, classes):
 def launch(app, floating=False, workspace=None, rules=None, wait=4.0):
     """Starts an app through Hyprland, so its first window opens with the rules applied. On another
     workspace that happens silently: the user's focus stays where it is."""
+    import shlex
+    import shutil
+    import time
+    import uuid
+    from . import hypr
+
     argv, workdir, classes = resolve(app)
     rules = {**(rules or {}), **(MINI_RULES if floating else {})}
     if workspace is not None:
@@ -198,6 +210,8 @@ def launch(app, floating=False, workspace=None, rules=None, wait=4.0):
 
 def _enforce(client, floating, workspace, focused):
     """Applies what the launch rules could not, because the window came from an older process"""
+    from . import hypr
+
     steps = ""
     if workspace is not None and str(workspace) not in (str(client["workspace"].get("id")), client["workspace"]["name"], f"name:{client['workspace']['name']}"):
         steps += f"run(hl.dsp.window.move({{ workspace = {hypr.quote(workspace)}, window = win, follow = false }})); "

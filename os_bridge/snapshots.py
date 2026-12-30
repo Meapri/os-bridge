@@ -1,14 +1,8 @@
 """os-ctl system snapshot/rollback: file backups of the desktop's configuration."""
 
-import filecmp
 import json
 import os
-import re
-import shutil
-import tempfile
-import time
 
-from . import hypr
 from .core import HOME, STATE_DIR, BridgeError
 
 ROOT = os.path.join(STATE_DIR, "os-snapshots")
@@ -21,6 +15,11 @@ def _live(name):
 
 
 def create(label=None):
+    import re
+    import shutil
+    import tempfile
+    import time
+
     slug = re.sub(r"[^\w.-]+", "-", label or "manual").strip("-.")[:60] or "manual"
     base = f"{time.strftime('%Y%m%d-%H%M%S')}-{slug}"
     os.makedirs(ROOT, mode=0o700, exist_ok=True)
@@ -66,6 +65,9 @@ def list_snapshots():
 def _sync(source, target):
     """Makes target equal to source. Files are replaced one by one, not the whole directory, so
     programs watching them notice; unchanged ones stay untouched."""
+    import filecmp
+    import shutil
+
     changed = removed = 0
     os.makedirs(target, exist_ok=True)
     wanted = {e.name: e for e in os.scandir(source)}
@@ -94,6 +96,10 @@ def _sync(source, target):
 
 
 def rollback(snapshot_id):
+    import re
+    import shutil
+    from . import hypr
+
     source = os.path.join(ROOT, snapshot_id)
     if not re.fullmatch(r"\w[\w.-]*", snapshot_id) or not os.path.isfile(os.path.join(source, "manifest.json")):
         raise BridgeError(f"no snapshot called {snapshot_id}", hint="list them with `os-ctl system snapshots`")

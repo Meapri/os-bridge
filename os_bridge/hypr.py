@@ -2,7 +2,7 @@
 the classic `hyprctl dispatch NAME ARGS` strings are Lua syntax errors there."""
 
 import json
-import re
+import os
 
 from .core import BridgeError, run
 
@@ -44,8 +44,37 @@ PRELUDE = (
 )
 
 
+def _socket_send(message, timeout=5.0):
+    """Talks directly to Hyprland's UNIX socket when present; returns None to fall back to hyprctl."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    if not runtime or not sig or "/" in sig:
+        return None
+    path = f"{runtime}/hypr/{sig}/.socket.sock"
+    if not os.path.exists(path):
+        return None
+    import socket
+
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(path)
+            s.sendall(message.encode("utf-8"))
+            chunks = []
+            while True:
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+        return b"".join(chunks).decode("utf-8", "replace")
+    except OSError:
+        return None
+
+
 def query(*what):
-    out = run(["hyprctl", "-j", *what])
+    out = _socket_send("j/" + " ".join(what))
+    if out is None:
+        out = run(["hyprctl", "-j", *what])
     try:
         return json.loads(out)
     except ValueError:
@@ -59,8 +88,14 @@ def quote(text):
 
 
 def evaluate(code):
-    out = run(["hyprctl", "eval", PRELUDE + code], check=False).strip()
+    payload = PRELUDE + code
+    out = _socket_send("/eval " + payload)
+    if out is None:
+        out = run(["hyprctl", "eval", payload], check=False)
+    out = out.strip()
     if out != "ok":
+        import re
+
         message = re.sub(r"^error: (\[string .*?\]:\d+: )?", "", out, flags=re.S)
         raise BridgeError(message or "hyprctl eval gave no answer")
 
@@ -73,6 +108,8 @@ def normalize(address):
         if not active.get("address"):
             raise BridgeError("no window is focused")
         return active["address"]
+    import re
+
     if not re.fullmatch(r"(0x)?[0-9a-f]{1,16}", text):
         raise BridgeError(f"invalid window address: {address}", hint='use an address from `os-ctl window list`, or "active"')
     return "0x" + text.removeprefix("0x")

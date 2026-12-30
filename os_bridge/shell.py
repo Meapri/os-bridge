@@ -1,8 +1,6 @@
 """The desktop shell, os-shell: commands through `os-shell-ctl COMMAND ARGS`, and the bar settings it watches."""
 
-import json
 import os
-import tempfile
 
 from .core import LOCAL_BIN, STATE_DIR, BridgeError, read_text, run
 
@@ -23,6 +21,8 @@ def call(command, *args):
 
 
 def status():
+    import json
+
     answer = call("status")
     try:
         found = json.loads(answer)
@@ -34,6 +34,8 @@ def status():
 
 
 def _saved_bar():
+    import json
+
     try:
         saved = json.loads(read_text(BAR_PREFS))
     except ValueError:
@@ -50,6 +52,8 @@ def bar():
 
 def set_bar(**changes):
     """There is no command for this. The shell watches the file and applies it at once, or when it starts."""
+    import json
+
     wanted = {**bar(), **changes}
     try:
         # Other keys, such as windowControlsCorner, belong to os-settings
@@ -61,6 +65,8 @@ def set_bar(**changes):
 
 def _replace(path, text):
     """In one step, so that nobody who watches the file reads half of it"""
+    import tempfile
+
     os.makedirs(os.path.dirname(path), exist_ok=True)
     try:
         mode = os.stat(path).st_mode & 0o777
