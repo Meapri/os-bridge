@@ -1,0 +1,157 @@
+"""Hyprland access. The compositor runs a Lua config, so every command goes through `hyprctl eval`:
+the classic `hyprctl dispatch NAME ARGS` strings are Lua syntax errors there."""
+
+import json
+import re
+
+from .core import BridgeError, run
+
+AGENT_SPACES = range(90, 100)
+BUBBLE = "special:bubble"
+TIERS = ("big_canvas", "middle_floating", "little_bubble", "agent_spaces")
+
+# Lua steps for window_lua(): `w` is the window, `win` its selector, `run` dispatches and fails
+# loudly, `try` dispatches and ignores a refusal. They mirror the desktop shell's own window moves.
+RESTORE = (  # fullscreen and pinned windows refuse to be moved, resized or tiled
+    "if (w.fullscreen or 0) ~= 0 then "
+    'run(hl.dsp.window.fullscreen_state({ internal = 0, client = 0, action = "set", window = win })) end; '
+    'if w.pinned then run(hl.dsp.window.pin({ action = "off", window = win })) end; '
+)
+MINI = RESTORE + (  # centered floating mini-window, 64% x 70% of the monitor
+    'if not w.floating then run(hl.dsp.window.float({ action = "on", window = win })) end; '
+    "local m = hl.get_active_monitor() or w.monitor; "
+    "local mw, mh = m.width / m.scale, m.height / m.scale; "
+    "if m.transform % 2 == 1 then mw, mh = mh, mw end; "
+    "try(hl.dsp.window.resize({ x = math.floor(mw * 0.64), y = math.floor(mh * 0.70), window = win })); "
+    "try(hl.dsp.window.center({ window = win })); "
+)
+TILE = RESTORE + 'if w.floating then run(hl.dsp.window.float({ action = "off", window = win })) end; '
+BRING_HERE = (
+    'run(hl.dsp.window.move({ workspace = hl.get_active_workspace() or "1", window = win, follow = false })); '
+    "local sp = hl.get_active_special_workspace(); "
+    'if sp then try(hl.dsp.workspace.toggle_special((sp.name:gsub("^special:", "")))) end; '
+)
+FRONT = (  # bring_to_top only ever raises the focused window
+    'try(hl.dsp.window.alter_zorder({ mode = "top", window = win })); '
+    "run(hl.dsp.focus({ window = win })); "
+)
+FOCUS = "if not w.active then run(hl.dsp.focus({ window = win })) end; "
+
+PRELUDE = (
+    'local function fail(m) error(tostring(m or "Hyprland refused"), 0) end; '
+    'local function run(d) local r = hl.dispatch(d); if type(r) == "table" and r.ok == false then fail(r.error) end end; '
+    "local function try(d) hl.dispatch(d) end; "
+)
+
+
+def query(*what):
+    out = run(["hyprctl", "-j", *what])
+    try:
+        return json.loads(out)
+    except ValueError:
+        raise BridgeError(f"hyprctl {what[0]}: {out.strip()[:200] or 'no answer'}", hint="is Hyprland running in this session?") from None
+
+
+def quote(text):
+    """A Lua string literal"""
+    body = "".join(c if c.isprintable() and c not in '"\\' else "".join(f"\\{b:03d}" for b in c.encode("utf-8", "replace")) for c in str(text))
+    return f'"{body}"'
+
+
+def evaluate(code):
+    out = run(["hyprctl", "eval", PRELUDE + code], check=False).strip()
+    if out != "ok":
+        message = re.sub(r"^error: (\[string .*?\]:\d+: )?", "", out, flags=re.S)
+        raise BridgeError(message or "hyprctl eval gave no answer")
+
+
+def normalize(address):
+    """"active" or a hex address -> 0x..., the only thing that is ever put into a window selector"""
+    text = str(address or "active").strip().lower()
+    if text == "active":
+        active = query("activewindow")
+        if not active.get("address"):
+            raise BridgeError("no window is focused")
+        return active["address"]
+    if not re.fullmatch(r"(0x)?[0-9a-f]{1,16}", text):
+        raise BridgeError(f"invalid window address: {address}", hint='use an address from `os-ctl window list`, or "active"')
+    return "0x" + text.removeprefix("0x")
+
+
+def window_lua(address, steps):
+    evaluate(f'local win = {quote("address:" + address)}; local w = hl.get_window(win); if not w then fail("window not found: {address}") end; {steps}')
+
+
+def is_agent_space(client):
+    return client["workspace"].get("id") in AGENT_SPACES  # named and special workspaces have no id
+
+
+def tier(client):
+    if is_agent_space(client):
+        return "agent_spaces"
+    if client["workspace"]["name"] == BUBBLE:
+        return "little_bubble"
+    return "middle_floating" if client["floating"] else "big_canvas"
+
+
+def describe(client, active=None):
+    return {
+        "address": client["address"],
+        "class": client["class"],
+        "title": client["title"],
+        "tier": tier(client),
+        "workspace": client["workspace"]["name"],
+        "box": [*client["at"], *client["size"]],
+        "focused": client["address"] == active,
+        "fullscreen": bool(client.get("fullscreen")),
+        "pid": client["pid"],
+    }
+
+
+def clients():
+    return [c for c in query("clients") if c.get("mapped", True)]
+
+
+def active_address():
+    return query("activewindow").get("address")
+
+
+def windows():
+    active = active_address()
+    return [describe(c, active) for c in clients()]
+
+
+def get_client(address):
+    client = next((c for c in clients() if c["address"] == address), None)
+    if not client:
+        raise BridgeError(f"window not found: {address}", hint="list windows with `os-ctl window list`")
+    return client
+
+
+def get_window(address):
+    return describe(get_client(address), active_address())
+
+
+def visible_workspaces():
+    """Addresses of the workspaces shown on some monitor right now"""
+    return {m[k]["address"] for m in query("monitors") for k in ("activeWorkspace", "specialWorkspace")}
+
+
+def logical_monitors():
+    result = []
+    for m in query("monitors"):
+        w, h = m["width"] / m["scale"], m["height"] / m["scale"]
+        if m["transform"] % 2:
+            w, h = h, w
+        result.append(
+            {
+                "name": m["name"],
+                "box": [m["x"], m["y"], round(w), round(h)],
+                "pixels": [m["width"], m["height"]],
+                "scale": m["scale"],
+                "focused": m["focused"],
+                "workspace": m["activeWorkspace"]["name"],
+                "specialWorkspace": m["specialWorkspace"]["name"] or None,
+            }
+        )
+    return result

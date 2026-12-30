@@ -1,0 +1,152 @@
+"""os-ctl input: pointer, keyboard, clipboard and input method."""
+
+import json
+import re
+import subprocess
+import time
+
+from . import context, hypr, state
+from .core import BridgeError, clip, run
+
+TERMINALS = re.compile(r"kitty|ghostty|konsole|alacritty|foot|wezterm|terminal|xterm", re.I)
+MAX_SAVED_CLIPBOARD = 16 * 1024 * 1024
+
+
+def _os_input(*args, stdin=None, timeout=60):
+    env = {}
+    for option, variable in (("kb_layout", "XKB_DEFAULT_LAYOUT"), ("kb_variant", "XKB_DEFAULT_VARIANT"), ("kb_options", "XKB_DEFAULT_OPTIONS")):
+        value = hypr.query("getoption", f"input:{option}").get("str", "")
+        env[variable] = "" if value == "[[EMPTY]]" else value
+    run(["os-input", *map(str, args)], stdin=stdin, timeout=timeout, env=env)
+
+
+def _pointer(command, *args, button=None, double=False, mods=None, steps=None):
+    options = []
+    if button:
+        options += ["--button", button]
+    if double:
+        options.append("--double")
+    if mods:
+        options += ["--mods", mods]
+    if steps:
+        options += ["--steps", steps]
+    _os_input(command, *options, *args)
+    pos = hypr.query("cursorpos")
+    return {"cursor": [pos["x"], pos["y"]]}
+
+
+def _optional_point(x, y):
+    if (x is None) != (y is None):
+        raise BridgeError("give both X and Y, or neither")
+    return [] if x is None else [x, y]
+
+
+def move(x, y):
+    return _pointer("move", x, y)
+
+
+def click(x=None, y=None, button="left", double=False, mods=None):
+    return _pointer("click", *_optional_point(x, y), button=button, double=double, mods=mods)
+
+
+def drag(x1, y1, x2, y2, button="left", steps=12, mods=None):
+    return _pointer("drag", x1, y1, x2, y2, button=button, steps=steps, mods=mods)
+
+
+def scroll(dx, dy, x=None, y=None, mods=None):
+    return _pointer("scroll", dx, dy, *_optional_point(x, y), mods=mods)
+
+
+def key(combos, repeat=1, hold=0):
+    combos = combos.split() if isinstance(combos, str) else list(combos)
+    if not combos:
+        raise BridgeError("no key given")
+    options = ["--repeat", repeat] if repeat != 1 else []
+    if hold:
+        options += ["--hold", hold]
+    _os_input("key", *options, "--", *combos, timeout=120)
+    return {"keys": combos}
+
+
+def type_text(text, method="auto"):
+    """keys: real key presses. paste: clipboard and Ctrl+V, for text the keyboard has no keys for"""
+    if not text:
+        raise BridgeError("nothing to type")
+    if method == "auto":
+        method = "keys" if all(c in "\t\n" or " " <= c <= "~" for c in text) else "paste"
+    if method == "paste":
+        return {"method": "paste", "chars": len(text), **_paste(text)}
+
+    # In Hangul mode the input method would turn the letters into syllables
+    hangul = _ime_mode() == "hangul"
+    if hangul:
+        ime("en")
+    try:
+        _os_input("type", "-", stdin=text, timeout=60 + len(text) * 0.01)
+    finally:
+        if hangul:
+            ime("hangul")
+    return {"method": "keys", "chars": len(text)}
+
+
+def _paste(text):
+    saved = _save_clipboard()
+    clipboard_set(text)
+    window = hypr.query("activewindow")
+    combo = "Ctrl+Shift+v" if TERMINALS.search(window.get("class", "")) else "Ctrl+v"
+    _os_input("key", combo)
+    restored = False
+    if saved:
+        time.sleep(0.4)  # the app fetches the text only after it has handled the shortcut
+        _copy(saved[1], saved[0])
+        restored = True
+    return {"shortcut": combo, "clipboardRestored": restored}
+
+
+def _save_clipboard():
+    """(mime type, bytes) of the richest thing on the clipboard, or None"""
+    try:
+        offered = context.types()
+        if not offered:
+            return None
+        kind = next((t for t in offered if t.startswith("image/")), None) or next((t for t in offered if t.startswith("text/plain")), offered[0])
+        data = subprocess.run(["wl-paste", "--no-newline", "--type", kind], capture_output=True, timeout=context.TIMEOUT, stdin=subprocess.DEVNULL).stdout
+    except (BridgeError, OSError, subprocess.TimeoutExpired):
+        return None
+    return (kind, data) if 0 < len(data) <= MAX_SAVED_CLIPBOARD else None
+
+
+def _copy(data, kind=None):
+    # wl-copy stays in the background to serve the data. With captured output we would wait for
+    # that copy to exit, which is when something else gets copied.
+    argv = ["wl-copy", *(["--type", kind] if kind else [])]
+    try:
+        code = subprocess.run(argv, input=data, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode
+    except FileNotFoundError:
+        raise BridgeError("wl-copy is not installed") from None
+    except subprocess.TimeoutExpired:
+        raise BridgeError("wl-copy did not finish") from None
+    if code != 0:
+        raise BridgeError("wl-copy failed")
+
+
+def clipboard_set(text):
+    _copy(text.encode("utf-8", "replace"), "text/plain;charset=utf-8")
+    return {"chars": len(text), "preview": clip(text, 40)}
+
+
+def _ime_mode():
+    try:
+        return (state.ime() or {}).get("mode")
+    except (BridgeError, ValueError):
+        return None  # no input method running
+
+
+def ime(mode):
+    if mode == "toggle":
+        run(["hanul-ctl", "toggle"], timeout=2)
+    elif mode in ("hangul", "en"):
+        run(["hanul-ctl", "set", mode], timeout=2)
+    else:
+        raise BridgeError("the input mode is hangul, en or toggle")
+    return {"ime": json.loads(run(["hanul-ctl", "status"], timeout=2))}

@@ -1,0 +1,27 @@
+# Build output
+build/
+*.o
+*.so
+*.log
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+.venv/
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Editor and local tools
+.cache/
+.vscode/
+.idea/
+.claude/
+*.swp
+*~
+.DS_Store
