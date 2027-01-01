@@ -225,6 +225,7 @@ def main(argv=None):
     ensure_session_env()
     fn = _load(*target)
     result = audit.perform("cli", action, values, lambda: fn(**values))
+    sys.stdout.reconfigure(errors="replace")  # arguments need not be valid UTF-8, and results repeat them
     try:
         print(json.dumps(result, ensure_ascii=False, indent=2 if sys.stdout.isatty() else None))
         sys.stdout.flush()

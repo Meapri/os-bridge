@@ -347,14 +347,15 @@ def main():
     os.umask(0o077)
     ensure_session_env()
     # Only protocol messages may reach stdout: keep it for ourselves and point fd 1 at stderr
-    out = os.fdopen(os.dup(1), "w", encoding="utf-8", newline="\n")
+    # JSON can spell half a surrogate pair, which has no UTF-8 form; one in an echoed argument must not end the server
+    out = os.fdopen(os.dup(1), "w", encoding="utf-8", errors="replace", newline="\n")
     os.dup2(2, 1)
     for line in sys.stdin.buffer:
         if not line.strip():
             continue
         try:
             reply = handle(json.loads(line))
-        except ValueError:
+        except (ValueError, RecursionError):
             reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
         if reply is not None:
             try:

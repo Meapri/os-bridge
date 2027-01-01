@@ -93,25 +93,27 @@ def _paste(text):
 
     saved = _save_clipboard()
     clipboard_set(text)
-    window = hypr.query("activewindow")
-    combo = "Ctrl+Shift+v" if re.search(r"kitty|ghostty|konsole|alacritty|foot|wezterm|terminal|xterm", window.get("class", ""), re.I) else "Ctrl+v"
-    _os_input("key", combo)
-    restored = False
-    if saved:
-        time.sleep(0.4)  # the app fetches the text only after it has handled the shortcut
-        _copy(saved[1], saved[0])
-        restored = True
-    return {"shortcut": combo, "clipboardRestored": restored}
+    try:
+        window = hypr.query("activewindow")
+        combo = "Ctrl+Shift+v" if re.search(r"kitty|ghostty|konsole|alacritty|foot|wezterm|terminal|xterm", window.get("class", ""), re.I) else "Ctrl+v"
+        _os_input("key", combo)
+        if saved:
+            time.sleep(0.4)  # the app fetches the text only after it has handled the shortcut
+    finally:
+        if saved:
+            _copy(saved[1], saved[0])
+    return {"shortcut": combo, "clipboardRestored": bool(saved)}
 
 
 def _save_clipboard():
-    """(mime type, bytes) of the richest thing on the clipboard, or None"""
+    """(mime type, bytes) of the richest thing on the clipboard, or None. Never a password: put back by
+    us it would lose the mark that keeps it out of clipboard histories, and outlive the manager's timeout."""
     import subprocess
     from . import context
 
     try:
         offered = context.types()
-        if not offered:
+        if not offered or context.SECRET in offered:
             return None
         kind = next((t for t in offered if t.startswith("image/")), None) or next((t for t in offered if t.startswith("text/plain")), offered[0])
         data = subprocess.run(["wl-paste", "--no-newline", "--type", kind], capture_output=True, timeout=context.TIMEOUT, stdin=subprocess.DEVNULL).stdout

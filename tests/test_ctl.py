@@ -1,7 +1,9 @@
 import json
 import os
+import socket
 import subprocess
 import sys
+import threading
 import unittest
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]
@@ -190,6 +192,59 @@ class Snapshots(Sandboxed):
             self.assertIn("no snapshot", self.ctl("system", "rollback", bad, ok=False)["error"])
 
 
+class Hyprland(Sandboxed):
+    def serve(self, answer):
+        """A stand-in for the compositor's socket. Returns the list of what it receives."""
+        folder = os.path.join(self.home, "run/hypr/test")
+        os.makedirs(folder)
+        server = socket.socket(socket.AF_UNIX)
+        server.bind(os.path.join(folder, ".socket.sock"))
+        server.listen()
+        received = []
+        self.env.update(HYPRLAND_INSTANCE_SIGNATURE="test", WAYLAND_DISPLAY="wayland-test")
+
+        def loop():
+            while True:
+                try:
+                    peer = server.accept()[0]
+                except OSError:
+                    return
+                with peer:
+                    received.append(peer.recv(65536).decode())
+                    answer(peer)
+
+        thread = threading.Thread(target=loop, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 10)
+        self.addCleanup(server.close)
+        self.addCleanup(server.shutdown, socket.SHUT_RDWR)
+        return received
+
+    def test_a_late_answer_does_not_repeat_the_command(self):
+        received = self.serve(lambda peer: peer.recv(1))  # reads on until the client gives up
+        result = self.ctl("window", "close", "0xabc", ok=False)
+        self.assertIn("did not answer", result["error"])
+        self.assertEqual(len(received), 1)
+        self.assertEqual(self.calls("hyprctl"), [])
+
+
+class Clipboard(Sandboxed):
+    def setUp(self):
+        super().setUp()
+        self.answer("hyprctl", "{}")
+
+    def test_restored_when_the_paste_fails(self):
+        self.answer("wl-paste", "text/plain\n")
+        self.answer("os-input", "", 1)
+        self.ctl("input", "type", "한글", ok=False)
+        self.assertEqual(self.calls("wl-copy"), [["--type", "text/plain;charset=utf-8"], ["--type", "text/plain"]])
+
+    def test_passwords_are_not_put_back(self):
+        self.answer("wl-paste", "text/plain\nx-kde-passwordManagerHint\n")
+        self.assertFalse(self.ctl("input", "type", "한글")["clipboardRestored"])
+        self.assertEqual(self.calls("wl-copy"), [["--type", "text/plain;charset=utf-8"]])
+
+
 class Audit(Sandboxed):
     def test_entries(self):
         self.answer("wpctl", "Volume: 0.5\n")
@@ -204,6 +259,12 @@ class Audit(Sandboxed):
         self.assertFalse(third["ok"])
         self.assertIn("not a percentage", third["error"])
         self.assertEqual(os.stat(os.path.join(self.home, ".local/state/os-agent-audit.jsonl")).st_mode & 0o777, 0o600)
+
+    def test_arguments_that_are_not_utf8(self):
+        done = subprocess.run([f"{BUILD}/os-ctl", "ui", "notify", b"\xff"], env=self.env, capture_output=True, timeout=30)
+        self.assertEqual((done.returncode, done.stderr), (0, b""))
+        done = subprocess.run([f"{BUILD}/os-ctl", "input", "clipboard-set", b"\xff"], env=self.env, capture_output=True, timeout=30)
+        self.assertEqual((json.loads(done.stdout)["preview"], done.stderr), ("?", b""))
 
     def test_tail(self):
         self.write(".local/state/os-agent-audit.jsonl", "".join(f'{{"n": {n}, "pad": "{"x" * 500}"}}\n' for n in range(400)))

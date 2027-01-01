@@ -145,6 +145,14 @@ class Protocol(Sandboxed):
         self.assertEqual(self.client.call("os_system_control", setting="bar-edge", value="right"), (False, {"ok": True, "barEdge": "right", "barAutoHide": True}))
         self.assertEqual(self.client.call("os_system_control", setting="bar-autohide", value="off"), (False, {"ok": True, "barEdge": "right", "barAutoHide": False}))
 
+    def test_survives_odd_json(self):
+        self.client.start()
+        self.assertIn("unknown argument", self.client.call("os_state_snapshot", **{"half \ud83d": 1})[1]["error"])
+        self.assertEqual(self.client.call("os_input_keyboard", action="clipboard-set", text="half \ud83d")[1]["preview"], "half ?")
+        self.client.send("[" * 200_000)
+        self.assertEqual(self.client.receive()["error"]["code"], -32700)
+        self.assertEqual(self.client.request("ping")["result"], {})
+
     def test_exits_with_its_client(self):
         self.client.start()
         self.assertEqual(self.client.close(), 0)

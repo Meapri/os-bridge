@@ -45,7 +45,9 @@ PRELUDE = (
 
 
 def _socket_send(message, timeout=5.0):
-    """Talks directly to Hyprland's UNIX socket when present; returns None to fall back to hyprctl."""
+    """Talks directly to Hyprland's UNIX socket; returns None to fall back to hyprctl when that is not
+    possible. Once the message is out there is no falling back: Hyprland may run it late, and sending
+    it again would launch the app or flip the toggle twice."""
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
     if not runtime or not sig or "/" in sig:
@@ -55,20 +57,26 @@ def _socket_send(message, timeout=5.0):
         return None
     import socket
 
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-            s.settimeout(timeout)
+    data = message.encode("utf-8", "replace")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(timeout)
+        try:
             s.connect(path)
-            s.sendall(message.encode("utf-8"))
+        except OSError:
+            return None
+        try:
+            s.sendall(data)
             chunks = []
             while True:
                 chunk = s.recv(65536)
                 if not chunk:
                     break
                 chunks.append(chunk)
-        return b"".join(chunks).decode("utf-8", "replace")
-    except OSError:
-        return None
+        except TimeoutError:
+            raise BridgeError(f"Hyprland did not answer within {timeout:g}s", hint="it may still carry out the command; look at the state before you repeat it") from None
+        except OSError as e:
+            raise BridgeError(f"lost the connection to Hyprland: {e}") from None
+    return b"".join(chunks).decode("utf-8", "replace")
 
 
 def query(*what):
