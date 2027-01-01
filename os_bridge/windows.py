@@ -10,20 +10,25 @@ def list_windows():
     return {"windows": hypr.windows()}
 
 
-def _apply(address, steps):
-    address = hypr.normalize(address)
+def _apply(address, steps, *, normalized=False):
+    if not normalized:
+        address = hypr.normalize(address)
     hypr.window_lua(address, steps)
     return {"window": hypr.get_window(address)}
 
 
-def _is_bubbled(address):
-    return hypr.get_client(address)["workspace"]["name"] == hypr.BUBBLE
-
-
 def focus(address):
     address = hypr.normalize(address)
-    # Focusing a parked window in place would open the hidden bubble workspace over the screen
-    return _apply(address, hypr.BRING_HERE + hypr.MINI + hypr.FRONT if _is_bubbled(address) else hypr.FRONT)
+    # Focusing a parked window in place would open the hidden bubble workspace over the screen;
+    # check bubble membership inside Lua to save a Hyprland socket roundtrip.
+    steps = (
+        f'if w.workspace and w.workspace.name == "{hypr.BUBBLE}" then '
+        + hypr.BRING_HERE
+        + hypr.MINI
+        + "end; "
+        + hypr.FRONT
+    )
+    return _apply(address, steps, normalized=True)
 
 
 def close(address):
@@ -38,16 +43,21 @@ def close(address):
 
 def float_window(address):
     address = hypr.normalize(address)
-    client = hypr.get_client(address)
+    raw_clients, monitors = hypr.query_batch(("clients",), ("monitors",))
+    client = next((c for c in raw_clients if c.get("mapped", True) and c["address"] == address), None)
+    if not client:
+        raise BridgeError(f"window not found: {address}", hint="list windows with `os-ctl window list`")
+    visible = {m[k]["address"] for m in monitors for k in ("activeWorkspace", "specialWorkspace")}
     here = hypr.BRING_HERE if client["workspace"]["name"] == hypr.BUBBLE else ""
     # Never pull the user over to another workspace just because a window there was floated
-    front = hypr.FRONT if here or client["workspace"]["address"] in hypr.visible_workspaces() else ""
-    return _apply(address, here + hypr.MINI + front)
+    front = hypr.FRONT if here or client["workspace"]["address"] in visible else ""
+    return _apply(address, here + hypr.MINI + front, normalized=True)
 
 
 def dock(address):
     address = hypr.normalize(address)
-    return _apply(address, (hypr.BRING_HERE if _is_bubbled(address) else "") + hypr.TILE)
+    steps = f'if w.workspace and w.workspace.name == "{hypr.BUBBLE}" then ' + hypr.BRING_HERE + "end; " + hypr.TILE
+    return _apply(address, steps, normalized=True)
 
 
 def width(value, address="active"):
@@ -68,10 +78,14 @@ def width(value, address="active"):
         + 'if type(w.layout) ~= "table" or not w.layout.column then fail("the workspace does not use the scrolling layout") end; '
         + f'run(hl.dsp.layout("colresize {"+conf" if value == "cycle" else value}")); '
     )
-    result = _apply(address, steps)
-    all_clients = hypr.clients()
+    hypr.window_lua(address, steps)
+    raw_clients, active = hypr.query_batch(("clients",), ("activewindow",))
+    all_clients = [c for c in raw_clients if c.get("mapped", True)]
     client = next((c for c in all_clients if c["address"] == address), None)
-    if client and sum(c["workspace"]["address"] == client["workspace"]["address"] and not c["floating"] for c in all_clients) == 1:
+    if not client:
+        raise BridgeError(f"window not found: {address}", hint="list windows with `os-ctl window list`")
+    result = {"window": hypr.describe(client, active.get("address"))}
+    if sum(c["workspace"]["address"] == client["workspace"]["address"] and not c["floating"] for c in all_clients) == 1:
         result["note"] = "a lone column always spans the screen; the width shows once a second window is docked"
     return result
 

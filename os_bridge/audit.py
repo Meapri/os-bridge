@@ -37,10 +37,15 @@ def record(source, action, args, ok, duration_ms, error=None):
     }
     if error:
         entry["error"] = clip(error, 300)
-    os.makedirs(os.path.dirname(PATH), exist_ok=True)
-    fd = os.open(PATH, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    payload = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8", "replace")
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC
+    try:
+        fd = os.open(PATH, flags, 0o600)
+    except FileNotFoundError:
+        os.makedirs(os.path.dirname(PATH), exist_ok=True)
+        fd = os.open(PATH, flags, 0o600)
     try:  # a single append, so that concurrent agents never interleave their lines
-        os.write(fd, (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8", "replace"))
+        os.write(fd, payload)
     finally:
         os.close(fd)
 

@@ -21,7 +21,8 @@ files["__main__.py"] = f"import sys\nfrom {module} import {function}\nsys.exit({
 
 EPOCH = (2026, 1, 1, 0, 0, 0)  # reproducible, and it has to match the bytecode header
 buffer = io.BytesIO()
-with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
+# ZIP_STORED avoids importing zlib and decompressing every module on every CLI invocation
+with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as z:
     for name, data in files.items():
         z.writestr(zipfile.ZipInfo(name, EPOCH), data)
         code = compile(data, name, "exec", dont_inherit=True)
@@ -30,5 +31,5 @@ with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr(zipfile.ZipInfo(name + "c", EPOCH), header + marshal.dumps(code))
 
 with open(output, "wb") as f:
-    f.write(b"#!/usr/bin/python3 -S\n" + buffer.getvalue())
+    f.write(b"#!/usr/bin/python3 -IS\n" + buffer.getvalue())
 os.chmod(output, 0o755)

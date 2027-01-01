@@ -1,36 +1,75 @@
 """os-ctl state: one snapshot of everything an agent needs to know about the desktop."""
 
 import json
+import os
 
 from .core import STATE_DIR, BridgeError, parallel, read_text, run
 
 C_LOCALE = {"LC_ALL": "C"}  # nmcli translates even its machine-readable output
 
 
+def hanul_send(command, timeout=2.0):
+    """Talks directly to hanul-ime's UNIX socket when present; returns None to fall back to hanul-ctl."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime:
+        return None
+    path = f"{runtime}/hanul-ime.sock"
+    if not os.path.exists(path):
+        return None
+    import socket
+
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(path)
+            s.sendall((command + "\n").encode())
+            chunks = []
+            while True:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                if b"\n" in chunk:
+                    break
+    except OSError:
+        return None
+    reply = b"".join(chunks).decode("utf-8", "replace").strip()
+    if reply.startswith("error"):
+        raise BridgeError(f"hanul-ime: {reply}")
+    return reply or None
+
+
+def _hypr_snapshot():
+    from . import hypr
+
+    monitors, ws, raw_clients, active = hypr.query_batch(("monitors",), ("activeworkspace",), ("clients",), ("activewindow",))
+    active_addr = active.get("address")
+    wins = [hypr.describe(c, active_addr) for c in raw_clients if c.get("mapped", True)]
+    return hypr.format_monitors(monitors), ws, wins
+
+
 def snapshot():
     from . import hypr
 
     got = parallel(
-        monitors=hypr.logical_monitors,
-        workspace=lambda: hypr.query("activeworkspace"),
-        windows=hypr.windows,
+        hypr=_hypr_snapshot,
         ime=ime,
         volume=volume,
         brightness=brightness,
         wifi=wifi,
         powerProfile=power_profile,
     )
-    if isinstance(got["windows"], dict):  # without the compositor there is no desktop to describe
-        raise BridgeError(got["windows"]["error"], hint="is Hyprland running in this session?")
-    tiers = {t: [w for w in got["windows"] if w["tier"] == t] for t in hypr.TIERS}
+    if isinstance(got["hypr"], dict):  # without the compositor there is no desktop to describe
+        raise BridgeError(got["hypr"]["error"], hint="is Hyprland running in this session?")
+    monitors, ws, wins = got["hypr"]
+    tiers = {t: [w for w in wins if w["tier"] == t] for t in hypr.TIERS}
     for group in tiers.values():
         for w in group:
             del w["tier"]
-    ws = got["workspace"]
     return {
-        "monitors": got["monitors"],
+        "monitors": monitors,
         "focusedWorkspace": {k: ws.get(k) for k in ("id", "name", "monitor", "windows")} if "error" not in ws else ws,
-        "focusedWindow": next((w["address"] for w in got["windows"] if w["focused"]), None),
+        "focusedWindow": next((w["address"] for w in wins if w["focused"]), None),
         "windows": tiers,
         **bar(),
         "theme": theme(),
@@ -44,7 +83,10 @@ def snapshot():
 
 
 def ime():
-    return json.loads(run(["hanul-ctl", "status"], timeout=2) or "null")
+    out = hanul_send("status")
+    if out is None:
+        out = run(["hanul-ctl", "status"], timeout=2)
+    return json.loads(out or "null")
 
 
 def bar():

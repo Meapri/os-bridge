@@ -46,17 +46,37 @@ def _load(mod_name, fn_name):
     return getattr(module, fn_name)
 
 
+def _no_flag(arg):
+    return not arg.startswith("-")
+
+
 def _fast_parse(args):
-    """Handles common simple invocations without importing argparse. Returns (action, target, values) or None."""
+    """Handles common hotkey/script invocations without importing argparse (~25-40 ms faster).
+    Falls back to argparse on -h/--help or any unknown/complex flag combinations."""
     n = len(args)
+    if not n or "-h" in args or "--help" in args:
+        return None
+    if n == 1:
+        if args[0] == "audit":
+            return "audit", ("audit", "tail"), {"lines": 30}
+        return None
+    d, c = args[0], args[1]
     if n == 2:
-        hit = _FAST_ZERO_ARG.get((args[0], args[1]))
+        hit = _FAST_ZERO_ARG.get((d, c))
         if hit:
-            return f"{args[0]}.{args[1]}", hit, {}
-    elif n == 1 and args[0] == "audit":
-        return "audit", ("audit", "tail"), {"lines": 30}
-    elif n == 3:
-        d, c, val = args
+            return f"{d}.{c}", hit, {}
+        if d == "context" and c == "read":
+            return "context.read", ("context", "read"), {"max_chars": 20000}
+        if d == "screen" and c == "capture":
+            return "screen.capture", ("screen", "capture"), {"output": None, "window": None, "region": None, "scale": None}
+        if d == "system" and c == "snapshot":
+            return "system.snapshot", ("snapshots", "create"), {"label": None}
+        if d == "input" and c == "click":
+            return "input.click", ("inputs", "click"), {"x": None, "y": None, "button": "left", "double": False, "mods": None}
+        return None
+
+    val = args[2]
+    if n == 3:
         if d == "audit" and c == "--lines":
             try:
                 return "audit", ("audit", "tail"), {"lines": int(val)}
@@ -64,14 +84,88 @@ def _fast_parse(args):
                 return None
         if d == "ui" and c == "open" and val in SURFACE_NAMES:
             return "ui.open", ("ui", "open_surface"), {"target": val}
-        if d == "window" and c in _FAST_WINDOW_ADDR and not val.startswith("-"):
+        if d == "ui" and c == "notify" and _no_flag(val):
+            return "ui.notify", ("ui", "notify"), {"title": val, "body": ""}
+        if d == "window" and c in _FAST_WINDOW_ADDR and _no_flag(val):
             return f"window.{c}", ("windows", _FAST_WINDOW_ADDR[c]), {"address": val}
+        if d == "window" and c == "width" and _no_flag(val):
+            return "window.width", ("windows", "width"), {"value": val, "address": "active"}
         if d == "system" and c == "theme" and val in ("light", "dark", "toggle"):
             return "system.theme", ("system", "theme"), {"mode": val}
         if d == "system" and c == "power-profile" and val in PROFILES:
             return "system.power-profile", ("system", "power_profile"), {"profile": val}
+        if d == "system" and c == "volume" and val == "mute":
+            return "system.volume", ("system", "volume"), {"action": "mute", "value": None}
+        if d == "system" and c == "snapshot" and _no_flag(val):
+            return "system.snapshot", ("snapshots", "create"), {"label": val}
+        if d == "system" and c == "rollback" and _no_flag(val):
+            return "system.rollback", ("snapshots", "rollback"), {"snapshot_id": val}
         if d == "input" and c == "ime" and val in ("hangul", "en", "toggle"):
             return "input.ime", ("inputs", "ime"), {"mode": val}
+        if d == "input" and c == "type" and _no_flag(val):
+            return "input.type", ("inputs", "type_text"), {"text": val, "method": "auto"}
+        if d == "input" and c == "clipboard-set" and _no_flag(val):
+            return "input.clipboard-set", ("inputs", "clipboard_set"), {"text": val}
+        if d == "input" and c == "key" and _no_flag(val):
+            return "input.key", ("inputs", "key"), {"combos": [val], "repeat": 1, "hold": 0}
+        if d == "agent-space" and c == "bring" and _no_flag(val):
+            return "agent-space.bring", ("agent_space", "bring"), {"address": val}
+        if d == "agent-space" and c == "cleanup" and _no_flag(val):
+            return "agent-space.cleanup", ("agent_space", "cleanup"), {"workspace": val}
+        if d == "app" and c == "search" and _no_flag(val):
+            return "app.search", ("apps", "search"), {"query": val, "limit": 10}
+        return None
+
+    val2 = args[3]
+    if n == 4:
+        if d == "system" and c == "volume" and val in ("set", "delta", "mute"):
+            if val != "delta" and not _no_flag(val2):
+                return None
+            # For negative delta values like "-5", argparse accepts numeric negative values
+            if not _no_flag(val2):
+                try:
+                    float(val2.rstrip("%"))
+                except ValueError:
+                    return None
+            return "system.volume", ("system", "volume"), {"action": val, "value": val2}
+        if d == "system" and c == "brightness" and val in ("set", "delta"):
+            if not _no_flag(val2):
+                try:
+                    float(val2.rstrip("%"))
+                except ValueError:
+                    return None
+            return "system.brightness", ("system", "brightness"), {"action": val, "value": val2}
+        if d == "system" and c == "bar" and val in ("edge", "autohide") and _no_flag(val2):
+            return "system.bar", ("system", "bar"), {"setting": val, "value": val2}
+        if d == "ui" and c == "notify" and _no_flag(val) and _no_flag(val2):
+            return "ui.notify", ("ui", "notify"), {"title": val, "body": val2}
+        if d == "window" and c == "width" and _no_flag(val) and _no_flag(val2):
+            return "window.width", ("windows", "width"), {"value": val, "address": val2}
+        if d == "window" and c == "move-space" and _no_flag(val) and _no_flag(val2):
+            return "window.move-space", ("windows", "move_space"), {"address": val, "workspace": val2}
+        if d == "window" and c == "pair" and _no_flag(val) and _no_flag(val2):
+            return "window.pair", ("windows", "pair"), {"first": val, "second": val2}
+        if d == "context" and c == "read" and val == "--max-chars":
+            try:
+                return "context.read", ("context", "read"), {"max_chars": int(val2)}
+            except ValueError:
+                return None
+        if d == "screen" and c == "capture" and val == "--output" and _no_flag(val2):
+            return "screen.capture", ("screen", "capture"), {"output": val2, "window": None, "region": None, "scale": None}
+        if d == "input" and c == "move":
+            try:
+                return "input.move", ("inputs", "move"), {"x": float(val), "y": float(val2)}
+            except ValueError:
+                return None
+        if d == "input" and c == "click":
+            try:
+                return "input.click", ("inputs", "click"), {"x": float(val), "y": float(val2), "button": "left", "double": False, "mods": None}
+            except ValueError:
+                return None
+        return None
+
+    if d == "input" and c == "key" and all(_no_flag(a) for a in args[2:]):
+        return "input.key", ("inputs", "key"), {"combos": args[2:], "repeat": 1, "hold": 0}
     return None
 
 

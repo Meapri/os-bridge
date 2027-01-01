@@ -9,12 +9,13 @@ SECRET = "x-kde-passwordManagerHint"
 
 def read(max_chars=20000):
     got = parallel(
-        window=lambda: hypr.query("activewindow"),
-        workspace=lambda: hypr.query("activeworkspace"),
+        hypr=lambda: hypr.query_batch(("activewindow",), ("activeworkspace",)),
         selection=lambda: paste(max_chars, "-p"),
         clipboard=lambda: paste(max_chars),
     )
-    window, ws = got["window"], got["workspace"]
+    if isinstance(got["hypr"], dict):
+        raise BridgeError(got["hypr"]["error"], hint="is Hyprland running in this session?")
+    window, ws = got["hypr"]
     result = {
         "activeWindow": hypr.describe(window, window["address"]) if window.get("address") else None,
         "focusedWorkspace": {k: ws.get(k) for k in ("id", "name", "monitor")},

@@ -89,6 +89,24 @@ def query(*what):
         raise BridgeError(f"hyprctl {what[0]}: {out.strip()[:200] or 'no answer'}", hint="is Hyprland running in this session?") from None
 
 
+def query_batch(*commands):
+    """Runs multiple JSON queries over a single Hyprland UNIX socket connection via [[BATCH]],
+    falling back to individual query() calls when the socket is unavailable."""
+    if not commands:
+        return []
+    if len(commands) == 1:
+        return [query(*commands[0])]
+    out = _socket_send("[[BATCH]]" + ";".join("j/" + " ".join(c) for c in commands))
+    if out is not None:
+        parts = out.split("\n\n\n")
+        if len(parts) == len(commands):
+            try:
+                return [json.loads(p) for p in parts]
+            except ValueError:
+                pass
+    return [query(*c) for c in commands]
+
+
 def quote(text):
     """A Lua string literal"""
     body = "".join(c if c.isprintable() and c not in '"\\' else "".join(f"\\{b:03d}" for b in c.encode("utf-8", "replace")) for c in str(text))
@@ -108,6 +126,9 @@ def evaluate(code):
         raise BridgeError(message or "hyprctl eval gave no answer")
 
 
+_HEX = frozenset("0123456789abcdef")
+
+
 def normalize(address):
     """"active" or a hex address -> 0x..., the only thing that is ever put into a window selector"""
     text = str(address or "active").strip().lower()
@@ -116,11 +137,10 @@ def normalize(address):
         if not active.get("address"):
             raise BridgeError("no window is focused")
         return active["address"]
-    import re
-
-    if not re.fullmatch(r"(0x)?[0-9a-f]{1,16}", text):
+    raw = text.removeprefix("0x")
+    if not (1 <= len(raw) <= 16 and all(c in _HEX for c in raw)):
         raise BridgeError(f"invalid window address: {address}", hint='use an address from `os-ctl window list`, or "active"')
-    return "0x" + text.removeprefix("0x")
+    return "0x" + raw
 
 
 def window_lua(address, steps):
@@ -162,8 +182,9 @@ def active_address():
 
 
 def windows():
-    active = active_address()
-    return [describe(c, active) for c in clients()]
+    raw_clients, active = query_batch(("clients",), ("activewindow",))
+    active_addr = active.get("address")
+    return [describe(c, active_addr) for c in raw_clients if c.get("mapped", True)]
 
 
 def get_client(address):
@@ -174,7 +195,11 @@ def get_client(address):
 
 
 def get_window(address):
-    return describe(get_client(address), active_address())
+    raw_clients, active = query_batch(("clients",), ("activewindow",))
+    client = next((c for c in raw_clients if c.get("mapped", True) and c["address"] == address), None)
+    if not client:
+        raise BridgeError(f"window not found: {address}", hint="list windows with `os-ctl window list`")
+    return describe(client, active.get("address"))
 
 
 def visible_workspaces():
@@ -182,9 +207,9 @@ def visible_workspaces():
     return {m[k]["address"] for m in query("monitors") for k in ("activeWorkspace", "specialWorkspace")}
 
 
-def logical_monitors():
+def format_monitors(monitors):
     result = []
-    for m in query("monitors"):
+    for m in monitors:
         w, h = m["width"] / m["scale"], m["height"] / m["scale"]
         if m["transform"] % 2:
             w, h = h, w
@@ -200,3 +225,7 @@ def logical_monitors():
             }
         )
     return result
+
+
+def logical_monitors():
+    return format_monitors(query("monitors"))

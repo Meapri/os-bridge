@@ -5,13 +5,18 @@ from .core import BridgeError, clip, run
 MAX_SAVED_CLIPBOARD = 16 * 1024 * 1024
 
 
-def _os_input(*args, stdin=None, timeout=60):
-    from . import hypr
+def _os_input(*args, stdin=None, timeout=60, needs_kb=True):
+    env = None
+    if needs_kb:
+        from . import hypr
 
-    env = {}
-    for option, variable in (("kb_layout", "XKB_DEFAULT_LAYOUT"), ("kb_variant", "XKB_DEFAULT_VARIANT"), ("kb_options", "XKB_DEFAULT_OPTIONS")):
-        value = hypr.query("getoption", f"input:{option}").get("str", "")
-        env[variable] = "" if value == "[[EMPTY]]" else value
+        opts = ("kb_layout", "kb_variant", "kb_options")
+        vars_ = ("XKB_DEFAULT_LAYOUT", "XKB_DEFAULT_VARIANT", "XKB_DEFAULT_OPTIONS")
+        answers = hypr.query_batch(*(("getoption", f"input:{o}") for o in opts))
+        env = {}
+        for ans, variable in zip(answers, vars_):
+            value = ans.get("str", "")
+            env[variable] = "" if value == "[[EMPTY]]" else value
     run(["os-input", *map(str, args)], stdin=stdin, timeout=timeout, env=env)
 
 
@@ -27,7 +32,7 @@ def _pointer(command, *args, button=None, double=False, mods=None, steps=None):
         options += ["--mods", mods]
     if steps:
         options += ["--steps", steps]
-    _os_input(command, *options, *args)
+    _os_input(command, *options, *args, needs_kb=bool(mods))
     pos = hypr.query("cursorpos")
     return {"cursor": [pos["x"], pos["y"]]}
 
@@ -154,11 +159,14 @@ def _ime_mode():
 
 def ime(mode):
     import json
+    from . import state
 
     if mode == "toggle":
-        run(["hanul-ctl", "toggle"], timeout=2)
+        cmd = "toggle"
     elif mode in ("hangul", "en"):
-        run(["hanul-ctl", "set", mode], timeout=2)
+        cmd = f"set {mode}"
     else:
         raise BridgeError("the input mode is hangul, en or toggle")
-    return {"ime": json.loads(run(["hanul-ctl", "status"], timeout=2))}
+    if state.hanul_send(cmd) is None:
+        run(["hanul-ctl", *cmd.split()], timeout=2)
+    return {"ime": state.ime()}
